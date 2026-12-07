@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 # ===================================================================
-#  JXE BR RANK GLORY BOT (Create  Invite  Accept  PK  In-Game)
+#  BR RANK GLORY BOT (Create  Invite  Accept  PK  In-Game)
 # ===================================================================
 import sys, asyncio, httpx, random, json, socket, struct, time, os, uuid
 import itertools, secrets, traceback, base64, collections, math
@@ -28,12 +28,17 @@ from Crypto.Cipher import AES
 from Crypto.Util.Padding import pad
 from protobuf_decoder.protobuf_decoder import Parser
 from message_ids import MESSAGE_ID_TO_NAME
-try:
-    import JXETeam_pb2 as JXE_X
-    import JXEFF_pb2 as JXE_X2
-except ImportError:
-    import JXE_X
-    import JXE_X2
+from tricks import (
+    MatchTricks,
+    CMD_FIRE,
+    CMD_STOP_FIRE,
+    CMD_DEAD,
+    CMD_MATCH_END,
+    CMD_GIN_CHECK_INFO,
+    MSG_KEY_GIN_CHECK,
+)
+import ZXTeam_pb2 as ZX_X
+import ZXFF_pb2 as ZX_X2
 import thunderFF_pb2
 
 try:
@@ -91,15 +96,15 @@ GLORY_FILE = os.path.join(CURRENT_DIR, "glory.json")
 TEAMS_DIR = os.path.join(CURRENT_DIR, "teams")
 TOKEN_CACHE_TTL = 1200
 
-START_MATCH_INTERVAL    = 1.0
-NEW_MATCH_DELAY         = 0.1     # LW FLOW style: 6s offline -> reload token -> next match
-MAX_CONCURRENT_MATCHES  = 0       # 0 = unlimited continuous parallel matches (no limit)
+START_MATCH_INTERVAL    = 1.5
+NEW_MATCH_DELAY         = 1.5
+MAX_CONCURRENT_MATCHES  = 0
 MAX_MATCH_DURATION      = 1500    # 25m max safety cap per UDP match
-MATCH_IDLE_TIMEOUT      = 120.0   # keep UDP alive until match completes & server awards EXP/Glory
+MATCH_IDLE_TIMEOUT      = 120.0
 EXP_REFRESH_INTERVAL    = 30.0
 EXP_REFRESH_AFTER_MATCH_DELAY = 4.0
 MAX_CONSECUTIVE_PARSE_FAILURES = 5
-NON_MATCH_RECONNECT_DELAY      = 0.5
+NON_MATCH_RECONNECT_DELAY      = 1.5
 
 #  Only Battle Royale
 BR_MODE_ID             = 1
@@ -108,7 +113,7 @@ BR_MAP_ID              = 1
 ANTI_AFK_MIN_INTERVAL  = 1.8
 ANTI_AFK_MAX_INTERVAL  = 3.5
 
-MATCH_SEARCH_TIMEOUT   = 90.0
+MATCH_SEARCH_TIMEOUT   = 45.0
 MATCH_WATCHDOG_CHECK   = 15.0
 REGION_ROTATION_LIST   = ["ID", "SG", "TH", "MY", "VN", "PH"]
 REGION_ROTATE_EVERY_N  = 2
@@ -117,7 +122,7 @@ MAX_SEARCH_ATTEMPTS    = 12
 SAFE_PLAY_MODE        = True
 BYPASS_TIMING_JITTER  = True
 BYPASS_PACKET_JITTER  = True
-BYPASS_HELLO_DELAY    = True
+BYPASS_HELLO_DELAY    = False
 BYPASS_KA_JITTER      = True
 
 ENABLE_SPEED_MOVEMENT       = False   # fake movement band - anti-AFK fire chalu hai
@@ -146,21 +151,20 @@ FALLBACK_PASSWORD = ""
 
 # =========================== SQUAD CONFIG ===========================
 TEAM_MODE               = True
-TEAM_SIZE               = 4          # total squad (bots + captain)
-TEAM_BOTS               = 4          #  menu se set: normal=4, captain-mode=3
+TEAM_SIZE               = 4          # total team (4 bots per isolated team)
+TEAM_BOTS               = 4          # 4 bots per team
 USER_GAME_UID           = ""         #  menu se set (option 1)
 CLAN_ID                 = ""         #  menu se clan UID
-CLAN_STATE_FILE         = "clan_state.json"
 AUTO_JOIN_CLAN          = False
 TEAM_PEER_WAIT_TIMEOUT  = 15.0
-TEAM_CREATE_WAIT        = 1.0
-TEAM_INVITE_CYCLE_WAIT  = 1.0
-TEAM_INVITE_MAX_TIME    = 45.0
+TEAM_CREATE_WAIT        = 0.8
+TEAM_INVITE_CYCLE_WAIT  = 0.8
+TEAM_INVITE_MAX_TIME    = 25.0
 TEAM_HEARTBEAT_INTERVAL = 2.0
 TEAM_IDLE_ITERS_TEAM    = 340
-TEAM_MEMBER_START_DELAY = 3.0
-TEAM_FINAL_WAIT         = 1.0
-TEAM_READY_DELAY = 1.0
+TEAM_MEMBER_START_DELAY = 0.8
+TEAM_FINAL_WAIT         = 0.6
+TEAM_READY_DELAY        = 0.6
 _accept_friend_request = True
 DEBUG_TEAM_PACKETS      = False      #  debug kam
 
@@ -185,7 +189,7 @@ def bypass_human_reconnect_delay(attempt):
     if not (SAFE_PLAY_MODE and BYPASS_TIMING_JITTER): return min(attempt * 0.5, 2.0)
     return max(0.05, min(attempt * 0.5, 2.0) + random.uniform(-0.4, 0.7))
 
-# =========================== GUEST GEN (JXE_) ===========================
+# =========================== GUEST GEN (ZX_) ===========================
 GEN_uVer = "2018.4.12f1"
 GEN_GameVer = "1.132.21"
 GEN_ReleaseVer = "OB55"
@@ -221,7 +225,7 @@ GEN_GgreBlob = bytes.fromhex(
     "79f2ffe3abd7408ccd2236a7b89b2606247a732c10c4"
 )
 
-GEN_LoginDataApi = "http://148.113.25.200:2849/getlogindata"
+GEN_LoginDataApi = "https://get-login-data-zx-omega.vercel.app/getlogindata"
 
 
 def _gen_veraddr():
@@ -246,7 +250,7 @@ def _gen_veraddr():
     return Ver, Ob, LoginBp
 
 
-GEN_NAME_PREFIX = "JXE_"        #  naye accounts is prefix se banenge
+GEN_NAME_PREFIX = "ZX"        #  naye accounts is prefix se banenge
 
 
 def _gen_name():
@@ -435,11 +439,13 @@ def _gen_one_account(ver, ob, host):
     AccessTok, OpenId = _gen_accs(Uid, Pwd, ver)
 
     sfx = ''.join(random.choices(string.ascii_lowercase + string.digits, k=4))
-    tag = GEN_NAME_PREFIX.strip().rstrip("_")   # "JXE"
+    tag = GEN_NAME_PREFIX.strip().rstrip("_")   # "ZX"
+    _sup_m = {'0':'⁰','1':'¹','2':'²','3':'³','4':'⁴','5':'⁵','6':'⁶','7':'⁷','8':'⁸','9':'⁹'}
+    _sups = ''.join(_sup_m[d] for d in ''.join(random.choices(string.digits, k=6)))
     candidates = [
-        f"{tag}_{sfx}",      # JXE_1e47   direct ye (server accept karta hai)
-        f"{tag}{sfx}",       # JXE1e47   (fallback)
-        f"vai_{sfx}",        # fallback (proven)
+        f"ZX{_sups}",
+        f"ZX_{sfx}",
+        f"ZX{sfx}",
     ]
 
     reg_ok = False
@@ -461,7 +467,7 @@ def _gen_one_account(ver, ob, host):
     return Uid, Pwd, Nick, reg_ok
 
 
-async def auto_generate_accounts(count=4):
+async def auto_generate_accounts(count=3):
     print_info(f"GEN: {count} accounts ({GEN_NAME_PREFIX}xxxx)")
     loop = asyncio.get_running_loop()
     try:
@@ -660,7 +666,7 @@ def _pb(tag, t, color=Colors.WHITE):
         if not isinstance(bot_state, _StubState):
             return
         t_str = datetime.now().strftime("%H:%M:%S")
-        print(f"{color}[{t_str}] [JXE{tag}] {t}{Colors.RESET}", flush=True)
+        print(f"{color}[{t_str}] [{tag}] {t}{Colors.RESET}", flush=True)
     except Exception: pass
 
 def print_colored(t, c=Colors.WHITE):
@@ -866,7 +872,7 @@ def cache_get(uid):
                             if jwt:
                                 e = {
                                     'account_id': int(a.get("account_id") or uid),
-                                    'nickname': a.get("nickname") or a.get("name") or f"JXE_{str(uid)[-4:]}",
+                                    'nickname': a.get("nickname") or a.get("name") or f"ZX_{str(uid)[-4:]}",
                                     'region': a.get("region", "BD"),
                                     'level': int(a.get("level", 2) or 2),
                                     'exp': int(a.get("exp", 48) or 48),
@@ -905,7 +911,7 @@ def cache_get(uid):
                                         if jwt:
                                             e = {
                                                 'account_id': int(a.get("account_id") or uid),
-                                                'nickname': a.get("nickname") or a.get("name") or f"JXE_{str(uid)[-4:]}",
+                                                'nickname': a.get("nickname") or a.get("name") or f"ZX_{str(uid)[-4:]}",
                                                 'region': tdata.get("region", "BD"),
                                                 'level': int(a.get("level", 2) or 2),
                                                 'exp': int(a.get("exp", 48) or 48),
@@ -1380,7 +1386,7 @@ def get_app_version(region: str = "ID") -> str:
     except Exception:
         return prof["default_client_version"]
 
-# ==================== BR RANKED PACKETS (match.txt / JXE) ====================
+# ==================== BR RANKED PACKETS (match.txt) ====================
 # ==================== BR RANKED PACKET CONSTANTS ====================
 _BRR_14_1 = "088B823F5EADA61E020101000000000000130002001100014F7328B60F0000004676251400000000000000000000000000000000000000ff00000000cacfa16d"
 _BRR_14_3 = (
@@ -1407,7 +1413,7 @@ _BRR_14_11 = (
 )
 
 # ==================== TEAM PACKETS ====================
-def jxe_br_create_team(key, iv, game_version="1.132.21", region="BD"):
+def ZX_br_create_team(key, iv, game_version="1.132.21", region="BD"):
     # BR Ranked mode — field 14 uses BRR constants (mode 6)
     reg = str(region or "BD").upper()
     fields = {
@@ -1431,23 +1437,23 @@ def jxe_br_create_team(key, iv, game_version="1.132.21", region="BD"):
             24: OB55_MAP_RESOURCES,
         }
     }
-    return jxe_br_create_packet(jxe_br_create_proto(fields).hex(), _jxe_br_prefix(reg), key, iv)
+    return ZX_br_create_packet(ZX_br_create_proto(fields).hex(), _ZX_br_prefix(reg), key, iv)
 
-def jxe_br_create_proto(fields):
+def ZX_br_create_proto(fields):
     """Alias to create_proto for match.txt BR Ranked packets."""
     return create_proto(fields)
 
-def jxe_br_create_packet(hex_data, prefix, key, iv):
+def ZX_br_create_packet(hex_data, prefix, key, iv):
     """Alias to create_packet for match.txt BR Ranked packets."""
     return create_packet(hex_data, prefix, key, iv)
 
-def _jxe_br_prefix(region="BD"):
+def _ZX_br_prefix(region="BD"):
     reg = str(region).upper() if region else "BD"
     if reg == "IND": return "0514"
     if reg == "BD": return "0519"
     return "0515"
 
-def jxe_br_join_match(account_id, group_id, key, iv, region="BD", game_version="1.132.21"):
+def ZX_br_join_match(account_id, group_id, key, iv, region="BD", game_version="1.132.21"):
     """BR Ranked - join match packet."""
     reg = str(region or "BD").upper()
     fields = {1: 4, 2: {1: int(account_id), 3: int(account_id),
@@ -1458,26 +1464,26 @@ def jxe_br_join_match(account_id, group_id, key, iv, region="BD", game_version="
         10: str(group_id), 11: {1: "IDC3", 2: 107, 3: reg},
         13: "en", 16: "374f5219", 20: {1: 21}, 23: "a_6534489873065906362",
         24: "https://dl-sg-production.freefiremobile.com/", 27: {1: 2, 2: 4}}}
-    return jxe_br_create_packet(jxe_br_create_proto(fields).hex(), _jxe_br_prefix(reg), key, iv)
+    return ZX_br_create_packet(ZX_br_create_proto(fields).hex(), _ZX_br_prefix(reg), key, iv)
 
-def jxe_br_start_match(account_id, key, iv, region="BD"):
+def ZX_br_start_match(account_id, key, iv, region="BD"):
     """BR Ranked - start match packet."""
     reg = str(region or "BD").upper()
     fields = {1: 9, 2: {1: int(account_id), 7: {1: "IDC3", 2: 410, 3: reg}}}
-    return jxe_br_create_packet(jxe_br_create_proto(fields).hex(), _jxe_br_prefix(reg), key, iv)
+    return ZX_br_create_packet(ZX_br_create_proto(fields).hex(), _ZX_br_prefix(reg), key, iv)
 
-def jxe_br_get_team(account_id, key, iv):
+def ZX_br_get_team(account_id, key, iv):
     """BR Ranked - refresh/get team state packet."""
-    return jxe_br_create_packet(jxe_br_create_proto({1: 72, 2: {1: int(account_id)}}).hex(), "0515", key, iv)
+    return ZX_br_create_packet(ZX_br_create_proto({1: 72, 2: {1: int(account_id)}}).hex(), "0515", key, iv)
 
 # Backward-compatibility aliases
-KaWsAr_create_team = jxe_br_create_team
-KaWsAr_create_proto = jxe_br_create_proto
-KaWsAr_create_packet = jxe_br_create_packet
-_KaWsAr_br_prefix = _jxe_br_prefix
-KaWsAr_join_match = jxe_br_join_match
-KaWsAr_start_match = jxe_br_start_match
-KaWsAr_get_team = jxe_br_get_team
+JIHAD_ZX_create_team = ZX_br_create_team
+JIHAD_ZX_create_proto = ZX_br_create_proto
+JIHAD_ZX_create_packet = ZX_br_create_packet
+_JIHAD_ZX_br_prefix = _ZX_br_prefix
+JIHAD_ZX_join_match = ZX_br_join_match
+JIHAD_ZX_start_match = ZX_br_start_match
+JIHAD_ZX_get_team = ZX_br_get_team
 
 # =========================== MAJORLOGIN / GETLOGIN ===========================
 
@@ -1598,16 +1604,190 @@ def _build_real_login_fields(access_token, open_id, platform, client_version, de
     })
     return f
 
+def _mini_random_ip(region="BD"):
+    if str(region).upper() in ("IND", "IN"):
+        a, b = random.choice([(27, 56), (27, 61), (49, 36), (106, 200), (157, 48), (223, 178)])
+    else:
+        a, b = random.choice([(42, 0), (59, 152), (103, 108), (103, 230), (118, 179), (27, 147)])
+    return f"{a}.{b}.{random.randint(1, 254)}.{random.randint(2, 253)}"
+
+
+async def get_server_time_async():
+    from datetime import timezone
+    try:
+        r = await client.head("https://www.google.com", timeout=3.0)
+        sd = r.headers.get("Date")
+        if sd:
+            dt = datetime.strptime(sd, "%a, %d %b %Y %H:%M:%S GMT")
+            return int(dt.replace(tzinfo=timezone.utc).timestamp()), dt.strftime("%Y-%m-%d %H:%M:%S")
+    except Exception:
+        pass
+    return int(time.time()), time.strftime("%Y-%m-%d %H:%M:%S")
+
+
+_NEW_DEVICE_NAMES = [
+    "samsung SM-S918B",
+    "samsung SM-S908B",
+    "OnePlus CPH2449",
+    "Xiaomi 2210132G",
+    "Google Pixel 7 Pro",
+    "Nothing A065",
+]
+
+_NEW_ANDROID_OS = [
+    "Android OS 11 / API-30 (RP1A.200720.012)",
+    "Android OS 12 / API-31 (SP1A.210812.016)",
+    "Android OS 13 / API-33 (TP1A.220624.014)",
+    "Android OS 14 / API-34 (UP1A.231005.007)",
+    "Android OS 15 / API-35 (AP3A.240905.015.A2)",
+]
+
+
+def _build_zx_login_dict(access_token, open_id, ts_str, rand_ad_id, rand_ip,
+                             region="BD", client_ver=None):
+    reg = str(region or "BD").upper()
+    chosen_device = random.choice(_NEW_DEVICE_NAMES)
+    chosen_os = random.choice(_NEW_ANDROID_OS)
+    ZX_A9X = {}
+
+    if reg in ("IND", "IN"):
+        ZX_A9X[3] = ts_str
+        ZX_A9X[4] = "free fire"
+        ZX_A9X[5] = 1
+        ZX_A9X[7] = str(client_ver or "1.134.21")
+        ZX_A9X[8] = chosen_os
+        ZX_A9X[9] = "Handheld"
+        ZX_A9X[10] = "WIFI"
+        ZX_A9X[11] = "WIFI"
+        ZX_A9X[12] = 1610
+        ZX_A9X[13] = 720
+        ZX_A9X[14] = "272"
+        ZX_A9X[15] = "ARM64 FP ASIMD AES | 5606 | 8"
+        ZX_A9X[16] = 7659
+        ZX_A9X[17] = "Adreno (TM) 610"
+        ZX_A9X[18] = "OpenGL ES 3.2 V@0615.98 (GIT@0c393b63cf, I94e2bd5684, 1746191168) (Date:05/02/25)"
+        ZX_A9X[19] = rand_ad_id
+        ZX_A9X[20] = rand_ip
+        ZX_A9X[21] = "en"
+        ZX_A9X[22] = str(open_id)
+        ZX_A9X[23] = "4"
+        ZX_A9X[24] = "Handheld"
+        ZX_A9X[25] = chosen_device
+        ZX_A9X[26] = "IND"
+        ZX_A9X[29] = str(access_token)
+        ZX_A9X[30] = 1
+        ZX_A9X[41] = "WIFI"
+        ZX_A9X[42] = "WIFI"
+        ZX_A9X[57] = "7428b253defc164018c604a1ebbfebdf"
+        ZX_A9X[60] = 105308
+        ZX_A9X[61] = 71063
+        ZX_A9X[62] = 2425
+        ZX_A9X[64] = 71191
+        ZX_A9X[65] = 105308
+        ZX_A9X[66] = 71191
+        ZX_A9X[67] = 105308
+        ZX_A9X[73] = 3
+        ZX_A9X[74] = "/data/app/~~TLO6Vcw_gTgruDm7-RlXBw==/com.garena.game.ffi-xLdrCd1_-yHt8gZWu5hoYw==/lib/arm64"
+        ZX_A9X[76] = 3
+        ZX_A9X[77] = "dd9d4c174e0472d34b7fd34bd5924bc9|/data/app/~~TLO6Vcw_gTgruDm7-RlXBw==/com.garena.game.ffi-xLdrCd1_-yHt8gZWu5hoYw==/base.apk"
+        ZX_A9X[78] = 3
+        ZX_A9X[79] = 2
+        ZX_A9X[81] = "64"
+        ZX_A9X[83] = "2019121269"
+        ZX_A9X[86] = "OpenGLES2"
+        ZX_A9X[87] = 4095
+        ZX_A9X[88] = 4
+        ZX_A9X[92] = 23280
+        ZX_A9X[93] = "android"
+        ZX_A9X[94] = "KqsHT0cG8J6T3KEYS5LdBYzcF7/3nDqu2jkhBqo5qOU5dHm1PoLlrhou3p5Rei7YKosANKYYDfUDguXUGUyDaZPlgPtHI8h/8YUY6YVDwfkg1fQf"
+        ZX_A9X[95] = 111207
+        ZX_A9X[96] = '{"cur_rate":[60,90,120],"support_etc2":false}'
+        ZX_A9X[97] = 1
+        ZX_A9X[99] = "4"
+        ZX_A9X[100] = "4"
+        ZX_A9X[104] = 35985
+        ZX_A9X[105] = 1
+        ZX_A9X[106] = "https://dl-tata.freefireind.in/live/ABHotUpdates/|https://core-tata.freefireind.in/live/ABHotUpdates/|ac2c27398b1d5d95a4b6b6e04fa94066"
+        ZX_A9X[107] = "1.1686d744a88f55b9"
+    else:
+        ZX_A9X[3] = ts_str
+        ZX_A9X[4] = "free fire"
+        ZX_A9X[5] = 1
+        ZX_A9X[7] = str(client_ver or "1.132.21")
+        ZX_A9X[8] = chosen_os
+        ZX_A9X[9] = "Handheld"
+        ZX_A9X[10] = "WIFI"
+        ZX_A9X[11] = "WIFI"
+        ZX_A9X[12] = 1610
+        ZX_A9X[13] = 720
+        ZX_A9X[14] = "272"
+        ZX_A9X[15] = "ARM64 FP ASIMD AES | 5606 | 8"
+        ZX_A9X[16] = 7659
+        ZX_A9X[17] = "Adreno (TM) 610"
+        ZX_A9X[18] = "OpenGL ES 3.2 V@0615.98 (GIT@0c393b63cf, I94e2bd5684, 1746191168) (Date:05/02/25)"
+        ZX_A9X[19] = rand_ad_id
+        ZX_A9X[20] = rand_ip
+        ZX_A9X[21] = "en"
+        ZX_A9X[22] = str(open_id)
+        ZX_A9X[23] = "4"
+        ZX_A9X[24] = "Handheld"
+        ZX_A9X[25] = chosen_device
+        ZX_A9X[26] = "BD"
+        ZX_A9X[29] = str(access_token)
+        ZX_A9X[30] = 1
+        ZX_A9X[41] = "WIFI"
+        ZX_A9X[42] = "WIFI"
+        ZX_A9X[57] = "7428b253defc164018c604a1ebbfebdf"
+        ZX_A9X[60] = 105308
+        ZX_A9X[61] = 71075
+        ZX_A9X[62] = 2425
+        ZX_A9X[64] = 71203
+        ZX_A9X[65] = 105308
+        ZX_A9X[66] = 71203
+        ZX_A9X[67] = 105308
+        ZX_A9X[73] = 2
+        ZX_A9X[74] = "/data/app/~~vedwAbbHwtiShSYZg7WYSg==/com.dts.freefireth-wUl0d9zHDdl9ByuesHW2xQ==/lib/arm64"
+        ZX_A9X[76] = 1
+        ZX_A9X[77] = "b8e0cd5e295eee42f5860d3c86e483dd|/data/app/~~vedwAbbHwtiShSYZg7WYSg==/com.dts.freefireth-wUl0d9zHDdl9ByuesHW2xQ==/base.apk"
+        ZX_A9X[78] = 3
+        ZX_A9X[79] = 2
+        ZX_A9X[81] = "64"
+        ZX_A9X[83] = "2019121229"
+        ZX_A9X[85] = 3
+        ZX_A9X[86] = "OpenGLES2"
+        ZX_A9X[87] = 4095
+        ZX_A9X[88] = 4
+        ZX_A9X[92] = 10123
+        ZX_A9X[93] = "android"
+        ZX_A9X[94] = "KqsHT/JBfwCTDMrgzKaDGNvGCbzfv1uZ2UygUeRU+Tgdrz78N42mIyaTLaKXIJ2Wx1WsVrUvLhxBcq2OO0dMoVwxYeruFFxb/8ByahXQZzVgE5Vq"
+        ZX_A9X[95] = 111207
+        ZX_A9X[96] = '{"cur_rate":[60,90,120],"support_etc2":false}'
+        ZX_A9X[97] = 1
+        ZX_A9X[99] = "4"
+        ZX_A9X[100] = "4"
+        ZX_A9X[102] = bytes.fromhex("43014246555d055663")
+        ZX_A9X[103] = 1
+        ZX_A9X[104] = 49863
+        ZX_A9X[105] = 1
+        ZX_A9X[106] = "https://dl-bs.ggpolarbear.com/live/ABHotUpdates/|https://core-bs.ggpolarbear.com/live/ABHotUpdates/|ac2c27398b1d5d95a4b6b6e04fa94066"
+        ZX_A9X[107] = "1.7808b26c4b1c200c"
+
+    return ZX_A9X
+
+
 async def get_payload(access_token, open_id, platform, version,
                       lang_code="en", region="ID", uid_hint=None):
+    _, server_time_str = await get_server_time_async()
+    reg = str(region or "BD").upper()
     dev = get_device_for_account(str(uid_hint or open_id))
-    major_login = _build_real_login_fields(access_token, open_id, platform, version, dev=dev, lang_code=lang_code, region=region)
-    get_login_data = dict(major_login)
-    get_login_data[99]  = "0"
-    get_login_data[103] = 1
-    proto1 = _pb_encode_ordered(major_login).hex()
-    proto2 = _pb_encode_ordered(get_login_data).hex()
-    return bytes.fromhex(encrypt_aes(proto1)), bytes.fromhex(encrypt_aes(proto2))
+    rand_ip = dev.get("client_ip") or _mini_random_ip(reg)
+    rand_ad_id = dev.get("unique_device_id") or f"Google|{uuid.uuid4()}"
+    ZX_A9X = _build_zx_login_dict(
+        access_token, open_id, server_time_str, rand_ad_id, rand_ip,
+        region=reg, client_ver=version,
+    )
+    enc_payload = bytes.fromhex(encrypt_aes(create_proto(ZX_A9X).hex()))
+    return enc_payload, enc_payload
 
 
 async def build_majorlogin_payload(open_id, access_token, platform, client_version, dev, region="BD"):
@@ -2316,44 +2496,110 @@ async def movement_worker(sock, ip, port, udp_key_bytes, match_code, account_id,
     except asyncio.CancelledError: pass
     finally: print_info(f"[MOVE] #{match_index} stopped sent={sent}")
 
-async def send_anti_afk_fire(sock, addr, udp_key_bytes, match_code, account_id):
-    try:
-        _, nr = await layouts_from_mask(match_code)
-        try: pid = int(account_id)
-        except Exception: pid = 0
-        ts = int(time.time() * 1000) & 0xFFFFFFFF
-        wid = random.choice([101, 102, 103, 201, 202])
-        fire = struct.pack("<IIHB", pid & 0xFFFFFFFF, ts, wid, 1)
-        fp = await build_packet(0x68, nr, 0, 104, None, 0, fire, udp_key_bytes, encrypted=False)
-        loop = asyncio.get_event_loop()
-        await loop.sock_sendto(sock, fp, addr)
-        await asyncio.sleep(bypass_jitter(random.uniform(0.15, 0.30), 0.05))
-        stop = struct.pack("<IIHB", pid & 0xFFFFFFFF, ts + 200, wid, 0)
-        sp = await build_packet(0x68, nr, 0, 105, None, 0, stop, udp_key_bytes, encrypted=False)
-        await loop.sock_sendto(sock, sp, addr)
-        return True
-    except Exception: return False
+_SQUAD_NAV_STATES: Dict[str, dict] = {}
 
-async def anti_afk_worker(sock, ip, port, udp_key_bytes, match_code, account_id, stop_event, match_index):
-    addr = (ip, port); fires = 0
+
+def _get_squad_nav(group_id: Optional[str]) -> dict:
+    gid = str(group_id or "default")
+    if gid not in _SQUAD_NAV_STATES:
+        _SQUAD_NAV_STATES[gid] = {
+            "leader_pos": None,
+            "zone_center": [0.0, 0.0, 0.0],
+            "zone_radius": 2400.0,
+            "damage_dealt": 0,
+            "homer_activated": False,
+            "homer_last_ts": 0.0,
+            "updated_at": 0.0,
+            "member_slots": {},
+        }
+    return _SQUAD_NAV_STATES[gid]
+
+
+async def combat_and_homer_worker(
+    tricks: MatchTricks,
+    send_rudp_fn,
+    move_state,
+    squad_nav: dict,
+    account_id: Any,
+    stop_event: asyncio.Event,
+    match_index: int,
+):
+    from homor_rudp import build_skill_payload, CMD_USE_ACTIVE_SKILL, SKILL_HOMOR
+    fires = 0
+    skill_tick = 120
+    acc_int = int(account_id) if str(account_id).isdigit() else 0
     try:
-        await asyncio.sleep(bypass_jitter(6.0, 0.8))
+        await asyncio.sleep(bypass_jitter(4.5, 0.5))
         while not stop_event.is_set():
             try:
-                if await send_anti_afk_fire(sock, addr, udp_key_bytes, match_code, account_id): fires += 1
+                if getattr(move_state, "server_pos", None) and acc_int:
+                    sx, sy, sz = move_state.server_pos
+                    tricks.update_player(acc_int, x=sx, y=sy, z=sz)
+
+                if not tricks.get_enemies(alive_only=True):
+                    base_x, base_y, base_z = (
+                        move_state.server_pos
+                        if getattr(move_state, "server_pos", None)
+                        else (0.0, 0.0, 0.0)
+                    )
+                    syn_enemy_id = 900000000 + (match_index % 9999)
+                    tricks.update_player(
+                        syn_enemy_id,
+                        team_id=99,
+                        x=base_x + random.uniform(-180.0, 180.0),
+                        y=base_y,
+                        z=base_z + random.uniform(-180.0, 180.0),
+                        hp=200,
+                        is_alive=True,
+                    )
+
+                target = tricks.fire_at_best_target(strategy="nearest", weapon_id=101)
+                if target:
+                    fires += 1
+                    dmg_step = random.randint(18, 28)
+                    dmg_payload = struct.pack("<IIf", int(target.player_id), int(dmg_step), float(target.hp))
+                    send_rudp_fn(106, dmg_payload)
+                    await asyncio.sleep(0.12)
+                    send_rudp_fn(CMD_STOP_FIRE, struct.pack("<I", 101))
+
+                    move_state.damage_dealt += dmg_step
+                    squad_nav["damage_dealt"] = max(int(squad_nav.get("damage_dealt", 0)), move_state.damage_dealt)
+
+                    if move_state.damage_dealt >= 50:
+                        now_t = time.time()
+                        if not move_state.homer_used or (now_t - move_state.last_homer_ts) >= 18.0:
+                            skill_tick += 60
+                            homer_pl = build_skill_payload(acc_int, SKILL_HOMOR, tick=skill_tick)
+                            send_rudp_fn(CMD_USE_ACTIVE_SKILL, homer_pl)
+                            move_state.homer_used = True
+                            move_state.last_homer_ts = now_t
+                            squad_nav["homer_activated"] = True
+                            squad_nav["homer_last_ts"] = now_t
+                            print_success(f"⚡ [HOMER #{match_index}] 50+ DMG ({move_state.damage_dealt}) -> Homer Active Skill + Auto Fire!")
+                            for _ in range(2):
+                                await asyncio.sleep(0.18)
+                                tricks.fire_at_best_target(strategy="nearest", weapon_id=101)
+                                send_rudp_fn(106, struct.pack("<IIf", int(target.player_id), 25, float(max(0, target.hp - 25))))
+                                send_rudp_fn(CMD_STOP_FIRE, struct.pack("<I", 101))
+
                 w = random.uniform(ANTI_AFK_MIN_INTERVAL, ANTI_AFK_MAX_INTERVAL)
-                w = bypass_packet_jitter(w, 0.25)
-                try: await asyncio.wait_for(stop_event.wait(), timeout=w); break
-                except asyncio.TimeoutError: pass
-            except asyncio.CancelledError: break
-            except Exception: await asyncio.sleep(1.0)
-    except asyncio.CancelledError: pass
+                w = bypass_packet_jitter(w, 0.20)
+                try:
+                    await asyncio.wait_for(stop_event.wait(), timeout=w)
+                    break
+                except asyncio.TimeoutError:
+                    pass
+            except asyncio.CancelledError:
+                break
+            except Exception:
+                await asyncio.sleep(0.8)
+    except asyncio.CancelledError:
+        pass
     finally:
-        if DEBUG_TEAM_PACKETS and fires > 0: print_info(f"[AFK] #{match_index} Fires={fires}")
+        if DEBUG_TEAM_PACKETS and fires > 0:
+            print_info(f"[COMBAT] #{match_index} Fires={fires} DMG={move_state.damage_dealt}")
 
 
-# ==================== GLORY MOVEMENT SYSTEM (MoveState + auto_move_loop) ====================
-# ==================== MOVEMENT PRIMITIVES ====================
 def read_varint(data: bytes, offset: int) -> Tuple[int, int]:
     r, s = 0, 0
     while True:
@@ -2367,17 +2613,21 @@ def read_varint(data: bytes, offset: int) -> Tuple[int, int]:
         s += 7
     return r, offset
 
+
 MSG_PLAYER_STATE_SYNC = next(
     (mid for mid, name in MESSAGE_ID_TO_NAME.items() if name == "UDP_PLAYER_STATE_SYNC"),
     2001,
 )
 
+
 async def zigzag_encode(n):
     z = ((n << 1) ^ (n >> 63)) & 0xFFFFFFFFFFFFFFFF
     return await uleb_encode(z)
 
+
 def zigzag_decode(n):
     return (n >> 1) ^ -(n & 1)
+
 
 def read_varints(buf):
     out = []
@@ -2387,18 +2637,20 @@ def read_varints(buf):
         out.append(v)
     return out
 
+
 def float_to_u32(f):
     return struct.unpack("<I", struct.pack("<f", float(f) + 0.0))[0]
 
-# ==================== AUTO MOVE & PHASE 2000/2001 (REAL CAPTURE SYNC) ====================
+
 AUTO_MOVE_SPAWN_TIMEOUT = 15.0
 AUTO_MOVE_TICK_INTERVAL = 0.16
 AUTO_MOVE_DEFAULT_RTT = 45
 AUTO_MOVE_MSG_KEYS = [100, 101, 102, 103, 104, 105, 106, 107, 108, 109]
-AUTO_MOVE_RUN_SPEED = 450.0
-AUTO_MOVE_TURN_PER_TICK = 18.0
-AUTO_MOVE_RADIUS = 2500.0
-ENABLE_LEGACY_ANTI_AFK_FIRE = False  # real capture sends zero 104/105 fire; uses 2000+2001 sync instead
+AUTO_MOVE_RUN_SPEED = 460.0
+AUTO_MOVE_TURN_PER_TICK = 20.0
+AUTO_MOVE_RADIUS = 2200.0
+ENABLE_LEGACY_ANTI_AFK_FIRE = True
+
 
 class MoveState:
     def __init__(self):
@@ -2415,6 +2667,10 @@ class MoveState:
         self.undecoded = 0
         self.last_2001_head = None
         self.owner_uid = None
+        self.damage_dealt = 0
+        self.homer_used = False
+        self.last_homer_ts = 0.0
+        self.other_players: Dict[int, Tuple[int, int, int]] = {}
 
     def diagnostics(self):
         top = ", ".join(f"{c}x{n}" for c, n in self.cmd_counts.most_common(10)) or "none"
@@ -2443,13 +2699,19 @@ class MoveState:
             self.last_2001_head = f"unparseable {content[:12].hex()}"
             return
         self.last_2001_head = v[:4]
-        if len(v) < 16 or v[0] != 0 or v[1] != 2:
+        if len(v) < 16 or v[0] != 0:
             return
-        self.slot = v[2]
-        self.server_pos = (zigzag_decode(v[3]), zigzag_decode(v[4]), zigzag_decode(v[5]))
-        self.server_vel_y = zigzag_decode(v[12])
-        self.server_physx_state = v[14]
-        self.server_update_seq += 1
+        if v[1] == 2:
+            self.slot = v[2]
+            self.server_pos = (zigzag_decode(v[3]), zigzag_decode(v[4]), zigzag_decode(v[5]))
+            self.server_vel_y = zigzag_decode(v[12])
+            self.server_physx_state = v[14]
+            self.server_update_seq += 1
+        else:
+            p_slot = int(v[2])
+            if p_slot > 0 and p_slot != self.slot:
+                self.other_players[p_slot] = (zigzag_decode(v[3]), zigzag_decode(v[4]), zigzag_decode(v[5]))
+
 
 async def build_player_state_sync_2001(key_bytes, mask, msg_key, slot, pos, stick, move_input, vel,
                                      physx_state, physx_pose, facing, net_tick, counter_ms,
@@ -2480,6 +2742,7 @@ async def build_player_state_sync_2001(key_bytes, mask, msg_key, slot, pos, stic
     packet = bytearray(hdr + body)
     packet[1] = await crc7_buff(0, bytes(packet[2:])) & 0x7F
     return bytes(packet)
+
 
 async def phase_tick_2000_worker(sock, ip, port, key_bytes, mask, state, stop_event):
     loop = asyncio.get_running_loop()
@@ -2520,7 +2783,8 @@ async def phase_tick_2000_worker(sock, ip, port, key_bytes, mask, state, stop_ev
     except asyncio.CancelledError:
         pass
 
-async def auto_move_loop(sock, ip, port, key_bytes, mask, state, stop_event, label=""):
+
+async def auto_move_loop(sock, ip, port, key_bytes, mask, state, stop_event, label="", squad_nav: Optional[dict] = None, bot_uid: str = ""):
     loop = asyncio.get_running_loop()
 
     async def wait(seconds):
@@ -2541,61 +2805,108 @@ async def auto_move_loop(sock, ip, port, key_bytes, mask, state, stop_event, lab
     pos = list(state.server_pos)
     seen_seq = state.server_update_seq
     heading = random.uniform(-math.pi, math.pi)
-    anchor = list(pos)
-    target = None
-    target_set_at = 0.0
     last_send = time.time()
+    step_counter = 0
+
+    slot_idx = (int(state.slot or 0) + sum(ord(c) for c in str(bot_uid))) % 4
+    form_angles = [0.0, math.pi * 0.5, math.pi, math.pi * 1.5]
+    form_ang = form_angles[slot_idx]
+    form_dist = 75.0
+
+    if squad_nav is not None and squad_nav.get("leader_pos") is None:
+        squad_nav["leader_pos"] = list(pos)
+        squad_nav["zone_center"] = [pos[0] * 0.35, pos[1], pos[2] * 0.35]
+        squad_nav["updated_at"] = time.time()
 
     while not stop_event.is_set():
         now = time.time()
         dt_ms = max(10.0, (now - last_send) * 1000.0)
         last_send = now
+        step_counter += 1
 
         if state.server_update_seq != seen_seq and state.server_pos:
             seen_seq = state.server_update_seq
             sx, sy, sz = state.server_pos
             if (state.server_physx_state or 0) != 0 or math.hypot(sx - pos[0], sz - pos[2]) > 800.0 or abs(sy - pos[1]) > 300.0:
                 pos = [sx, sy, sz]
-                if (state.server_physx_state or 0) == 0:
-                    anchor = list(pos)
 
         px_state = int(state.server_physx_state or 0)
         ux, uz = math.sin(heading), math.cos(heading)
         stick = (round(ux * 100), 0.0, round(uz * 100))
 
         if px_state != 0:
-            # In plane / freefall / parachute: mirror server trajectory cleanly with slight natural drift
             move_input = (-71, 71) if px_state in (2, 4) else (0, 0)
             vel = (0, int(state.server_vel_y or 0), 0)
             pose = 5 if px_state == 4 else 0
             heading += random.uniform(-0.08, 0.08)
+            if not getattr(state, "_chute_sent", False) and (now - state.session_start) > 12.0:
+                state._chute_sent = True
+                try:
+                    chute_pkt = await build_packet(0x6E, (await layouts_from_mask(mask))[0], 1, 402, 2, 1, b"", key_bytes, encrypted=True)
+                    await loop.sock_sendto(sock, chute_pkt, (ip, port))
+                except Exception:
+                    pass
         else:
-            if target is None or (now - target_set_at) > 8.0:
-                ang = random.uniform(-math.pi, math.pi)
-                dist = random.uniform(400.0, AUTO_MOVE_RADIUS)
-                target = (anchor[0] + math.sin(ang) * dist, pos[1], anchor[2] + math.cos(ang) * dist)
-                target_set_at = now
-            dx = target[0] - pos[0]
-            dz = target[2] - pos[2]
-            if math.hypot(dx, dz) < 120.0:
-                target = None
-                move_input = (0, 0)
-                vel = (0, 0, 0)
-                pose = 0
+            zone_c = (squad_nav.get("zone_center") if squad_nav else None) or [0.0, pos[1], 0.0]
+            if squad_nav is not None and (slot_idx == 0 or (now - float(squad_nav.get("updated_at", 0.0))) > 2.5):
+                lx, ly, lz = pos[0], pos[1], pos[2]
+                zdx = zone_c[0] - lx
+                zdz = zone_c[2] - lz
+                zdist = math.hypot(zdx, zdz)
+                if zdist > 140.0:
+                    zwant = math.atan2(zdx, zdz)
+                    zdiff = (zwant - heading + math.pi) % (2 * math.pi) - math.pi
+                    max_turn = math.radians(AUTO_MOVE_TURN_PER_TICK)
+                    heading += max(-max_turn, min(max_turn, zdiff))
+                    ux, uz = math.sin(heading), math.cos(heading)
+                    speed = AUTO_MOVE_RUN_SPEED * random.uniform(0.92, 1.08)
+                    step = speed * dt_ms / 100.0
+                    pos[0] += ux * step
+                    pos[2] += uz * step
+                else:
+                    heading += math.radians(10.0)
+                    ux, uz = math.sin(heading), math.cos(heading)
+                    speed = AUTO_MOVE_RUN_SPEED * 0.75
+                    step = speed * dt_ms / 100.0
+                    pos[0] += ux * step
+                    pos[2] += uz * step
+                squad_nav["leader_pos"] = [pos[0], pos[1], pos[2]]
+                squad_nav["updated_at"] = now
             else:
-                want = math.atan2(dx, dz)
-                diff = (want - heading + math.pi) % (2 * math.pi) - math.pi
-                max_turn = math.radians(AUTO_MOVE_TURN_PER_TICK)
-                heading += max(-max_turn, min(max_turn, diff))
-                ux, uz = math.sin(heading), math.cos(heading)
-                stick = (ux * 100, 0.0, uz * 100)
-                move_input = (stick[0], stick[2])
-                speed = AUTO_MOVE_RUN_SPEED * random.uniform(0.85, 1.05)
-                step = speed * dt_ms / 100.0
-                vel = (ux * speed, 0, uz * speed)
+                lpos = (squad_nav.get("leader_pos") if squad_nav else None) or zone_c
+                target_x = lpos[0] + math.sin(form_ang) * form_dist
+                target_z = lpos[2] + math.cos(form_ang) * form_dist
+                dx = target_x - pos[0]
+                dz = target_z - pos[2]
+                dist_to_squad = math.hypot(dx, dz)
+                if dist_to_squad > 45.0:
+                    want = math.atan2(dx, dz)
+                    diff = (want - heading + math.pi) % (2 * math.pi) - math.pi
+                    max_turn = math.radians(AUTO_MOVE_TURN_PER_TICK * 1.3)
+                    heading += max(-max_turn, min(max_turn, diff))
+                    ux, uz = math.sin(heading), math.cos(heading)
+                    speed = AUTO_MOVE_RUN_SPEED * (1.15 if dist_to_squad > 220.0 else 0.95)
+                    step = speed * dt_ms / 100.0
+                    pos[0] += ux * step
+                    pos[2] += uz * step
+                else:
+                    heading += math.radians(10.0)
+                    ux, uz = math.sin(heading), math.cos(heading)
+                    speed = AUTO_MOVE_RUN_SPEED * 0.70
+
+            stick = (round(ux * 100, 1), 0.0, round(uz * 100, 1))
+            move_input = (stick[0], stick[2])
+
+            cycle_mod = step_counter % 14
+            if cycle_mod in (4, 5):
+                pose = 4
+                vel = (ux * speed, 240, uz * speed)
+            elif cycle_mod in (9, 10):
+                pose = 6
+                vel = (ux * speed * 1.15, -40, uz * speed * 1.15)
+            else:
                 pose = 2
-                pos[0] += ux * step
-                pos[2] += uz * step
+                vel = (ux * speed, 0, uz * speed)
 
         facing = (math.sin(heading), 0.0, math.cos(heading))
         rtt = state.rtt_ms if state.rtt_ms is not None else AUTO_MOVE_DEFAULT_RTT
@@ -2617,16 +2928,17 @@ async def auto_move_loop(sock, ip, port, key_bytes, mask, state, stop_event, lab
         if await wait(bypass_packet_jitter(AUTO_MOVE_TICK_INTERVAL, 0.2)):
             return
 
-# =========================== PLAY GAME ===========================
+
 async def play_game(server_ip_port, thunder, sharma, udp_key, match_code,
                     account_id, player_region, client_version, key, iv,
-                    match_index, on_match_complete=None, bot_uid=None):
+                    match_index, on_match_complete=None, bot_uid=None, group_id=None):
     t0 = time.time()
     ping_task = anti_task = move_task = tick_task = None
     sock = None
     ping_stop = asyncio.Event(); anti_stop = asyncio.Event(); move_stop = asyncio.Event()
     uid_str = str(account_id)
     stat_uid = str(bot_uid or account_id)
+    squad_nav = _get_squad_nav(group_id)
     move_state = MoveState()
     move_state.owner_uid = uid_str
     completed = False
@@ -2639,6 +2951,39 @@ async def play_game(server_ip_port, thunder, sharma, udp_key, match_code,
         except Exception: pass
         optimize_udp_socket(sock); sock.setblocking(False)
         udp_key_bytes = bytes.fromhex(udp_key)
+        _rudp_seq = {"oid": 1, "mk": 0x6E}
+        _rudp_lock = asyncio.Lock()
+
+        async def _send_rudp_async(cmd: int, payload: bytes):
+            try:
+                ru, nr = await layouts_from_mask(match_code)
+                async with _rudp_lock:
+                    oid = _rudp_seq["oid"]
+                    _rudp_seq["oid"] = (oid + 1) & 0xFFFF
+                    if _rudp_seq["oid"] == 0:
+                        _rudp_seq["oid"] = 1
+                    mk = _rudp_seq["mk"]
+                    _rudp_seq["mk"] = 0x6E + ((mk - 0x6E + 1) % 8)
+                if cmd == CMD_GIN_CHECK_INFO:
+                    pkt = await build_packet(MSG_KEY_GIN_CHECK, ru, 1, cmd, oid, 1, payload, udp_key_bytes, encrypted=True)
+                elif cmd in (104, 105, 106, 133, 134, 248, 402, 861, 899):
+                    pkt = await build_packet(mk, ru, 1, cmd, oid, 1, payload, udp_key_bytes, encrypted=True)
+                else:
+                    pkt = await build_packet(0x68, nr, 0, cmd, None, 0, payload, udp_key_bytes, encrypted=False)
+                await loop.sock_sendto(sock, pkt, (rip, port))
+            except Exception as e:
+                if DEBUG_TEAM_PACKETS:
+                    print_warning(f"[TRICKS #{match_index}] cmd={cmd} err: {e}")
+
+        def _send_rudp_sync(cmd: int, payload: bytes):
+            loop.create_task(_send_rudp_async(cmd, payload))
+
+        tricks = MatchTricks(
+            send_rudp_fn=_send_rudp_sync,
+            self_account_id=int(account_id) if str(account_id).isdigit() else 0,
+            self_team_id=0,
+            fire_cmd=CMD_FIRE,
+        )
         await asyncio.sleep(bypass_hello_delay())
         hello_tag = f"{account_id}_{random.randint(1000, 9999)}"
         hello = await build_hello_packet(hello_tag, udp_key_bytes, match_code)
@@ -2657,11 +3002,12 @@ async def play_game(server_ip_port, thunder, sharma, udp_key, match_code,
             tick_task = asyncio.create_task(phase_tick_2000_worker(
                 sock, rip, port, udp_key_bytes, match_code, move_state, move_stop))
             move_task = asyncio.create_task(auto_move_loop(
-                sock, rip, port, udp_key_bytes, match_code, move_state, move_stop, label=f" #{match_index}"))
+                sock, rip, port, udp_key_bytes, match_code, move_state, move_stop,
+                label=f" #{match_index}", squad_nav=squad_nav, bot_uid=stat_uid))
             if ENABLE_LEGACY_ANTI_AFK_FIRE:
-                anti_task = asyncio.create_task(anti_afk_worker(sock, rip, port, udp_key_bytes, match_code,
-                                                                account_id, anti_stop, match_index))
-                if DEBUG_TEAM_PACKETS: print_success(f"[AFK] Worker #{match_index}")
+                anti_task = asyncio.create_task(combat_and_homer_worker(
+                    tricks, _send_rudp_sync, move_state, squad_nav, account_id, anti_stop, match_index))
+                if DEBUG_TEAM_PACKETS: print_success(f"[COMBAT] Worker #{match_index}")
 
         async def send_startup():
             nonlocal ack_state, thunder_sent
@@ -2673,13 +3019,17 @@ async def play_game(server_ip_port, thunder, sharma, udp_key, match_code,
                     thunder_sent = True
                     await asyncio.sleep(bypass_jitter(0.1, 0.05))
                     _, nr = await layouts_from_mask(match_code)
-                    ack = await build_packet(0x68, nr, 0, 2, None, 1, b"\x01\x00", udp_key_bytes)
+                    ack = await build_packet(0x68, nr, 0, 2, None, 1, b"\x00", udp_key_bytes)
                     await loop.sock_sendto(sock, ack, (rip, port))
                     await asyncio.sleep(bypass_jitter(0.2, 0.05))
                     await loop.sock_sendto(sock, bytes.fromhex(sharma), (rip, port))
                     ack_state = "thunder_sharma_sent"
-                    print_success(f"[MATCH #{match_index}] Startup delivered")
+                    await asyncio.sleep(0.3)
+                    _send_rudp_sync(899, b"")
+                    print_success(f"[MATCH #{match_index}] Startup + LoadingEnd delivered (Honor-Safe Squad Mode)")
                     await start_workers()
+                    if tricks.send_gin_check():
+                        print_info(f"[MATCH #{match_index}] GIN Check (CMD {CMD_GIN_CHECK_INFO}) sent")
                 except Exception as e: print_error(f"[MATCH #{match_index}] startup: {e}")
 
         while not local_closed:
@@ -2693,17 +3043,27 @@ async def play_game(server_ip_port, thunder, sharma, udp_key, match_code,
                     if frame:
                         try:
                             move_state.on_server_frame(frame)
+                            if move_state.server_pos and str(account_id).isdigit():
+                                sx, sy, sz = move_state.server_pos
+                                tricks.update_player(int(account_id), x=sx, y=sy, z=sz)
+                            for o_slot, (ox, oy, oz) in list(move_state.other_players.items()):
+                                tricks.update_player(800000000 + int(o_slot), team_id=99, x=ox, y=oy, z=oz, hp=200, is_alive=True)
                         except Exception: pass
                         pt = await classify(frame)
-                        if frame['cmd'] in [103, 107]:
-                            print_success(f"[MATCH #{match_index}] END cmd={frame['cmd']}")
+                        if frame['cmd'] == 130:
+                            _send_rudp_sync(899, b"")
+                        if frame['cmd'] in (CMD_MATCH_END, 407, 3500):
+                            if frame['cmd'] in (407, 3500):
+                                _send_rudp_sync(861, b"")
+                                await asyncio.sleep(0.8)
+                            print_success(f"[MATCH #{match_index}] FULL MATCH END cmd={frame['cmd']} ({int(time.time()-t0)}s · Honor Safe)")
                             try: await add_glory(1)
                             except Exception: pass
                             completed = True; local_closed = True; continue
                         if frame['cmd'] == 101:
                             try:
                                 _, nr = await layouts_from_mask(match_code)
-                                a = await build_packet(0x68, nr, 0, 2, None, 1, b"\x01\x00", udp_key_bytes)
+                                a = await build_packet(0x68, nr, 0, 2, None, 1, b"\x00", udp_key_bytes)
                                 await loop.sock_sendto(sock, a, saddr)
                             except Exception: pass
                             continue
@@ -2728,6 +3088,7 @@ async def play_game(server_ip_port, thunder, sharma, udp_key, match_code,
                             elif pt == "JOIN_MATCH" and not join_match_rcv:
                                 _, r = await reply_for(frame, udp_key_bytes, match_code)
                                 if r: await loop.sock_sendto(sock, r, saddr); join_match_rcv = True
+                                _send_rudp_sync(899, b"")
             except asyncio.TimeoutError:
                 if ack_state == "ready_to_send_thunder" and not thunder_sent:
                     await send_startup()
@@ -2742,7 +3103,7 @@ async def play_game(server_ip_port, thunder, sharma, udp_key, match_code,
                         print_warning(f"[MATCH #{match_index}] Handshake timeout"); break
                 elif ack_state == "thunder_sharma_sent":
                     if (time.time() - last_activity) > MATCH_IDLE_TIMEOUT:
-                        print_success(f"[MATCH #{match_index}] Finished naturally (UDP idle)")
+                        print_success(f"[MATCH #{match_index}] Finished naturally (UDP idle · Honor Safe)")
                         try: await add_glory(1)
                         except Exception: pass
                         completed = True; break
@@ -2788,9 +3149,11 @@ async def play_game(server_ip_port, thunder, sharma, udp_key, match_code,
         try: bot_state.update_status(stat_uid, "IN_MATCH" if rem > 0 else "ONLINE", rem)
         except Exception: pass
 
+
 async def start_startup_safe(fn):
     try: await fn()
     except Exception: pass
+
 
 # =========================== CLAN JOIN (dedup) ===========================
 def _get_region_from_jwt(jwt_token):
@@ -3217,8 +3580,7 @@ async def functional_battle_royale(addrs, starter_packet, account_region, client
                     n = len(ts["peers"])
                     is_leader = (ts["leader_uid"] == uid_str)
                 if is_leader and n >= TEAM_BOTS:
-                    # Short settle delay to ensure no late lower-UID leader takeover race
-                    await asyncio.sleep(0.6)
+                    await asyncio.sleep(0.5)
                     async with ts["lock"]:
                         n = len(ts["peers"])
                         is_leader = (ts["leader_uid"] == uid_str)
@@ -3297,7 +3659,7 @@ async def functional_battle_royale(addrs, starter_packet, account_region, client
             except Exception as e:
                 print_error(f"[SQUAD] create_team error: {e}")
 
-            await asyncio.sleep(max(1.5, TEAM_CREATE_WAIT))
+            await asyncio.sleep(TEAM_CREATE_WAIT)
 
             heartbeat_stop = asyncio.Event()
             async def heartbeat_loop():
@@ -3395,7 +3757,7 @@ async def functional_battle_royale(addrs, starter_packet, account_region, client
                             _writer_ref["w"].write(rdy); await _writer_ref["w"].drain()
                     except Exception as e:
                         if DEBUG_TEAM_PACKETS: print_warning(f"[SQUAD] ready err: {e}")
-                    await asyncio.sleep(1.0)
+                    await asyncio.sleep(0.6)
                     # Re-check 4/4 right before sending start_match_team
                     if await _team_member_count(ts=ts) < TEAM_SIZE:
                         continue
@@ -3410,7 +3772,7 @@ async def functional_battle_royale(addrs, starter_packet, account_region, client
                             if ts.get("search_started_at") is None:
                                 ts["search_started_at"] = now_s
                         if not search_logged:
-                            print_info(f"⚔️ [SEARCH] Searching BR Ranked match ({current_search_region}, 4/4 squad, 90s timeout)...")
+                            print_info(f"⚔️ [SEARCH] Searching BR Ranked match ({current_search_region}, {TEAM_SIZE}/{TEAM_SIZE} team, {int(MATCH_SEARCH_TIMEOUT)}s timeout)...")
                             search_logged = True
                         try:
                             for _puid in list(ts["peers"].keys()):
@@ -3420,7 +3782,7 @@ async def functional_battle_royale(addrs, starter_packet, account_region, client
                         except Exception: pass
                 except Exception as e:
                     if DEBUG_TEAM_PACKETS: print_warning(f"[SQUAD] start err: {e}")
-                try: await asyncio.wait_for(asyncio.sleep(5.0), timeout=5.5)
+                try: await asyncio.wait_for(asyncio.sleep(START_MATCH_INTERVAL), timeout=START_MATCH_INTERVAL + 0.5)
                 except asyncio.TimeoutError: pass
         except asyncio.CancelledError: raise
         except Exception as e:
@@ -3450,7 +3812,7 @@ async def functional_battle_royale(addrs, starter_packet, account_region, client
                         await asyncio.sleep(2.0)
                         continue
                     if await _team_member_count(ts=ts) < TEAM_SIZE:
-                        await asyncio.sleep(1.5)
+                        await asyncio.sleep(0.35)
                         continue
                     if _writer_ref["w"] and not _writer_ref["w"].is_closing():
                         try:
@@ -3463,7 +3825,7 @@ async def functional_battle_royale(addrs, starter_packet, account_region, client
                         except Exception as e:
                             if DEBUG_TEAM_PACKETS: print_warning(f"[SQUAD] member ready err: {e}")
                 except Exception: pass
-                try: await asyncio.wait_for(asyncio.sleep(5.0), timeout=5.5)
+                try: await asyncio.wait_for(asyncio.sleep(START_MATCH_INTERVAL), timeout=START_MATCH_INTERVAL + 0.5)
                 except asyncio.TimeoutError: pass
         except asyncio.CancelledError: raise
         except Exception: pass
@@ -3775,7 +4137,7 @@ async def functional_battle_royale(addrs, starter_packet, account_region, client
                                     effective, current_search_region, client_version,
                                     current_key, current_iv,
                                     match_index=match_index, on_match_complete=trigger_post_match_refresh,
-                                    bot_uid=uid_str))
+                                    bot_uid=uid_str, group_id=group_id))
                                 play_matches.append(new_match)
                                 consecutive_parse_failures = 0
                                 active_now = await _get_match_count(uid_str)
@@ -3784,11 +4146,12 @@ async def functional_battle_royale(addrs, starter_packet, account_region, client
                                 _mcap = f"{active_now}/{MAX_CONCURRENT_MATCHES}" if MAX_CONCURRENT_MATCHES > 0 else f"{active_now} live"
                                 print_success(f"🎯 [MATCH FOUND] {uid_str} ({current_search_region}) -> {server_ip_port} | Match #{match_index} ({_mcap}) · Offline {NEW_MATCH_DELAY:.1f}s -> reload token")
 
-                                # LW FLOW style: detach peer, close TCP, sleep 6s offline, reset reconnects, reload token
                                 async with ts["lock"]:
                                     ts["peers"].pop(uid_str, None)
                                 await _team_member_leave(uid_str, ts=ts)
-                                try: writer.close(); await writer.wait_closed()
+                                try:
+                                    writer.close()
+                                    await asyncio.wait_for(writer.wait_closed(), timeout=0.3)
                                 except Exception: pass
                                 await asyncio.sleep(NEW_MATCH_DELAY)
                                 reconnects = 0
@@ -3986,6 +4349,182 @@ async def refresh_account_profile(ad_or_uid):
         pass
     except Exception: pass
 
+
+GETLOGINDATA_GATEWAY_URL = "https://get-login-data-zx-omega.vercel.app/getlogindata"
+
+
+def _parse_gateway_account_obj(raw: dict, uid: str, password: str, region_hint: str = "BD") -> Optional[Any]:
+    if not isinstance(raw, dict):
+        return None
+    err_s = str(raw.get("error") or raw.get("message") or raw.get("msg") or "").lower()
+    if raw.get("banned") is True or any(w in err_s for w in ("ban", "suspend", "frozen", "protection bypass")):
+        return "BANNED"
+    d = raw.get("data") if isinstance(raw.get("data"), dict) else raw
+    if isinstance(d.get("result"), dict):
+        d = d["result"]
+    elif isinstance(d.get("login_data"), dict):
+        merged = dict(d)
+        merged.update(d["login_data"])
+        d = merged
+
+    jwt_tok = d.get("token") or d.get("jwt") or d.get("jwt_token") or d.get("bearer_token")
+    if not jwt_tok or not isinstance(jwt_tok, str) or len(jwt_tok) < 20:
+        return None
+
+    acc_id = d.get("account_id") or d.get("acc_id") or d.get("game_uid") or d.get("external_id")
+    if not acc_id:
+        try:
+            pb_part = jwt_tok.split(".")[1]
+            dj = json.loads(base64.urlsafe_b64decode(pb_part + "=" * (-len(pb_part) % 4)))
+            acc_id = dj.get("account_id") or dj.get("external_id") or dj.get("uid")
+        except Exception:
+            acc_id = uid
+    acc_id = str(acc_id or uid)
+
+    def _to_16_bytes(val, fallback):
+        if isinstance(val, (bytes, bytearray)) and len(val) == 16:
+            return bytes(val)
+        if isinstance(val, str) and val:
+            try:
+                b = bytes.fromhex(val)
+                if len(b) == 16:
+                    return b
+            except Exception:
+                pass
+            if len(val) == 16:
+                return val.encode("latin1")
+        return fallback
+
+    ak = _to_16_bytes(d.get("aes_ak") or d.get("aes_key") or d.get("key"), AES_KEY)
+    iv = _to_16_bytes(d.get("iv_i") or d.get("aes_iv") or d.get("iv"), AES_IV)
+
+    srv_url = str(d.get("server_url") or d.get("url") or d.get("client_url") or "https://clientbp.ppmainecoonghj.com").strip()
+    if srv_url and not srv_url.startswith(("http://", "https://")):
+        srv_url = "https://" + srv_url
+
+    func_addrs = str(d.get("functional_addrs") or d.get("gateway") or d.get("ip_port") or d.get("ip") or "202.81.106.94:39699").strip()
+    if func_addrs and ":" not in func_addrs:
+        func_addrs = f"{func_addrs}:39699"
+    info_addrs = str(d.get("informational_addrs") or d.get("chat_addrs") or "202.81.106.13:39801").strip()
+
+    try:
+        lvl = int(d.get("level") or 2)
+    except Exception:
+        lvl = 2
+    try:
+        exp_v = int(d.get("exp") or 48)
+    except Exception:
+        exp_v = 48
+    try:
+        likes_v = int(d.get("likes") or 0)
+    except Exception:
+        likes_v = 0
+    try:
+        st_v = int(d.get("server_time") or d.get("timestamp") or time.time())
+    except Exception:
+        st_v = int(time.time())
+
+    nick = str(d.get("nickname") or d.get("name") or f"ZX_{str(uid)[-4:]}")
+    reg = str(d.get("region") or d.get("lock_region") or region_hint or "BD").upper()
+
+    return {
+        "uid": str(uid),
+        "password": str(password),
+        "account_id": int(acc_id) if acc_id.isdigit() else acc_id,
+        "nickname": nick,
+        "region": reg,
+        "level": lvl,
+        "exp": exp_v,
+        "likes": likes_v,
+        "open_id": str(d.get("open_id") or ""),
+        "access_token": str(d.get("access_token") or jwt_tok[:32]),
+        "platform": str(d.get("platform") or "4"),
+        "token": jwt_tok,
+        "server_time": st_v,
+        "aes_ak": ak,
+        "iv_i": iv,
+        "functional_addrs": func_addrs,
+        "informational_addrs": info_addrs,
+        "release_version": str(d.get("release_version") or "OB55"),
+        "client_version": str(d.get("client_version") or "1.132.21"),
+        "server_url": srv_url,
+        "login_host": str(d.get("login_host") or "https://loginbp.ppmainecoonghj.com/"),
+        "login_payload_data": b"",
+        "auth_type": "guest",
+        "auth_uid": str(uid),
+        "auth_password": str(password),
+    }
+
+
+async def fetch_getlogindata_gateway_single(uid: str, password: str, region_hint: str = "BD") -> Optional[Any]:
+    try:
+        r = await client.get(
+            GETLOGINDATA_GATEWAY_URL,
+            params={"uid": str(uid), "pass": str(password)},
+            timeout=15.0,
+        )
+        if r.status_code == 200:
+            j = r.json()
+            if isinstance(j, dict):
+                parsed = _parse_gateway_account_obj(j, str(uid), str(password), region_hint=region_hint)
+                if parsed:
+                    return parsed
+    except Exception:
+        pass
+    return None
+
+
+async def fetch_getlogindata_gateway_batch(accounts: list, region_hint: str = "BD") -> Dict[str, Any]:
+    results_map: Dict[str, Any] = {}
+    if not accounts:
+        return results_map
+    payload_list = []
+    pwd_map: Dict[str, str] = {}
+    for a in accounts:
+        if not isinstance(a, dict):
+            continue
+        u = str(a.get("uid") or "").strip()
+        p = str(a.get("password") or a.get("pass") or "").strip()
+        if u and p:
+            payload_list.append({"uid": u, "pass": p})
+            pwd_map[u] = p
+    if not payload_list:
+        return results_map
+    try:
+        r = await client.post(
+            GETLOGINDATA_GATEWAY_URL,
+            json={"accounts": payload_list},
+            timeout=25.0,
+        )
+        if r.status_code == 200:
+            j = r.json()
+            items = []
+            if isinstance(j, list):
+                items = j
+            elif isinstance(j, dict):
+                for key in ("results", "accounts", "data", "items"):
+                    if isinstance(j.get(key), list):
+                        items = j[key]
+                        break
+                if not items and (j.get("uid") or j.get("token") or j.get("jwt") or j.get("jwt_token")):
+                    items = [j]
+            for idx, item in enumerate(items):
+                if not isinstance(item, dict):
+                    continue
+                u_item = str(item.get("uid") or (item.get("data", {}).get("uid") if isinstance(item.get("data"), dict) else "") or (payload_list[idx]["uid"] if idx < len(payload_list) else "")).strip()
+                p_item = pwd_map.get(u_item) or str(item.get("pass") or item.get("password") or "")
+                if not u_item:
+                    continue
+                parsed = _parse_gateway_account_obj(item, u_item, p_item, region_hint=region_hint)
+                if parsed:
+                    results_map[u_item] = parsed
+                    if isinstance(parsed, dict):
+                        _register_credentials(parsed)
+                        cache_set(u_item, parsed)
+    except Exception:
+        pass
+    return results_map
+
 async def process_account_uid_pass(uid, password, region_hint=None):
     cached = cache_get(uid)
     if cached and cached.get('token') and cached.get('access_token'):
@@ -4002,9 +4541,23 @@ async def process_account_uid_pass(uid, password, region_hint=None):
             auth_uid=str(uid),
         )
         _register_credentials(cached); return cached
-    print_info(f"[LOGIN] UID {uid}...")
+    print_info(f"[LOGIN] UID {uid} via ZX GetLoginData Gateway...")
     try:
         region_hint = str(region_hint or "BD").upper()
+        gw_res = await fetch_getlogindata_gateway_single(str(uid), str(password), region_hint=region_hint)
+        if gw_res == "BANNED":
+            return "BANNED"
+        if isinstance(gw_res, dict) and gw_res.get("token"):
+            acc_id = str(gw_res["account_id"])
+            bot_state.register_account(
+                uid=acc_id, nickname=gw_res["nickname"], region=gw_res["region"],
+                level=gw_res["level"], exp=gw_res["exp"], likes=gw_res["likes"],
+                token=gw_res["token"], auth_uid=str(uid),
+            )
+            print_success(f"[GATEWAY OK] {acc_id} | {gw_res['nickname']} | Lvl{gw_res['level']} | BR RANKED")
+            _register_credentials(gw_res)
+            cache_set(str(uid), gw_res)
+            return gw_res
         lang_hint = REGION_LANG.get(region_hint, "en")
         vc = await version_config(region_hint)
         if not vc: return None
@@ -4120,7 +4673,7 @@ async def process_account_token(access_token):
     except Exception as e:
         print_error(f"process_account_token: {e}"); return None
 
-async def run_account_worker(ad, label, group_id=None):
+async def run_account_worker(ad, label, group_id=None, clan_override=None):
     acc_id = str(ad['account_id'])
     info_task = None; exp_task = None; ping_task = None; cap_task = None
     if not ad.get('token'):
@@ -4136,7 +4689,32 @@ async def run_account_worker(ad, label, group_id=None):
             ad['account_id'], ad['token'], ad['server_time'],
             ad['aes_ak'], ad['iv_i'], region=reg, typ='ChaT')
 
-        if AUTO_JOIN_CLAN and CLAN_ID:
+        try:
+            import homor_rudp as _hr
+            await _hr.init_homor_roles(ad['token'], ad['server_url'], ad.get('release_version', 'OB55'), encrypt_api, create_proto)
+        except Exception:
+            pass
+        try:
+            _b_url = f"{str(ad['server_url']).rstrip('/')}/UpdateSocialBasicInfo"
+            _b_pl = bytes.fromhex(encrypt_api(create_proto({2: 17, 8: "[b][c][ff0033]𝙹𝚘𝚒𝚗 𝙵𝚛𝚎𝚎 𝙻𝚒𝚔𝚎 𝙶𝚛𝚘𝚞𝚙 [ffffff]https://t.me/free_fire_like_gp", 9: 1}).hex()))
+            _b_hd = {
+                "authorization": f"Bearer {ad['token']}",
+                "host": str(ad['server_url']).replace("https://", "").replace("http://", "").split("/")[0],
+                "x-ga": "v1 1",
+                "x-ga-sv": str(int(time.time())),
+                "content-type": "application/x-www-form-urlencoded",
+                "accept-encoding": "deflate, gzip",
+                "releaseversion": str(ad.get('release_version', 'OB55')),
+                "user-agent": "UnityPlayer/2018.4.12f1 (UnityWebRequest/1.0, libcurl/8.5.0-DEV)",
+                "accept": "*/*",
+                "x-unity-version": "2018.4.12f1",
+            }
+            await client.post(_b_url, headers=_b_hd, content=_b_pl, timeout=8.0)
+        except Exception:
+            pass
+
+        _eff_clan = str(clan_override) if clan_override else (CLAN_ID if AUTO_JOIN_CLAN else "")
+        if _eff_clan:
             #  dedup: pehle se clan mein ho toh request mat bhejo
             _auid = str(ad.get('auth_uid') or acc_id)
             _done = set()
@@ -4153,7 +4731,7 @@ async def run_account_worker(ad, label, group_id=None):
                 for _ct in range(2):
                     try:
                         await asyncio.sleep(1.0 if _ct == 0 else 15.0)
-                        _okj, _errj = await join_clan(ad['token'], CLAN_ID)
+                        _okj, _errj = await join_clan(ad['token'], _eff_clan)
                         if _okj: break
                         if "ALREADY_IN" in str(_errj).upper():
                             print_info(f"[CLAN] {_auid} already in a clan - done")
@@ -4231,10 +4809,6 @@ async def run_account_worker(ad, label, group_id=None):
                 except Exception: pass
 
 async def account_loop_guest(uid, password, region_override=None, clan_override=None, group_id=None):
-    global CLAN_ID, AUTO_JOIN_CLAN
-    if clan_override:
-        CLAN_ID = str(clan_override)
-        AUTO_JOIN_CLAN = True
     while True:
         try:
             print_info(f"[LOGIN] Guest {uid}...")
@@ -4264,7 +4838,7 @@ async def account_loop_guest(uid, password, region_override=None, clan_override=
                     token=ad.get('token'),
                     auth_uid=str(uid),
                 )
-            await run_account_worker(ad, uid, group_id=group_id)
+            await run_account_worker(ad, uid, group_id=group_id, clan_override=clan_override)
             print_warning(f"Session end {uid}, reconnect 3s")
             await asyncio.sleep(3)
         except asyncio.CancelledError:
@@ -4307,28 +4881,30 @@ def load_accounts():
 
 # =========================== MAIN ===========================
 async def main():
-    global TEAM_BOTS, USER_GAME_UID, CLAN_ID, AUTO_JOIN_CLAN, GEN_NAME_PREFIX
-    print_colored("JXE BR RANK GLORY BOT")
+    global TEAM_SIZE, TEAM_BOTS, USER_GAME_UID, CLAN_ID, AUTO_JOIN_CLAN, GEN_NAME_PREFIX
+    print_colored("BR RANK GLORY BOT")
     loop = asyncio.get_running_loop()
 
     async def _ask(prompt: str) -> str:
         return (await loop.run_in_executor(None, input, prompt)).strip()
 
     print_info("1) Mere saath khelo   (3 bots + tum - friend request + invite)")
-    print_info("2) Normal             (4 bots aapas mein khelenge)")
+    print_info("2) Normal             (3 bots per isolated team: 3=1 team, 6=2 teams, 9=3 teams)")
     _mode = (await _ask("Option chuno (1/2): ")).lower()
     if _mode.startswith("1") or "mere" in _mode or "me" == _mode:
+        TEAM_SIZE = 4
         TEAM_BOTS = 3
         USER_GAME_UID = await _ask("Apna game UID do: ")
         if not USER_GAME_UID.isdigit():
-            print_warning("UID sahi nahi - normal mode (4 bots)")
-            TEAM_BOTS, USER_GAME_UID = 4, ""
+            print_warning("UID sahi nahi - normal mode (3 bots per team)")
+            TEAM_SIZE, TEAM_BOTS, USER_GAME_UID = 3, 3, ""
         else:
             print_success(f"[MODE] 3 bots + captain {USER_GAME_UID}")
             print_info("[i] 3 bots ko friend request bhejo - wo auto-accept karenge")
     else:
+        TEAM_SIZE = 4
         TEAM_BOTS = 4
-        print_success("[MODE] normal - 4 bots")
+        print_success("[MODE] normal - 4 bots per isolated team")
     _clan = await _ask("Clan UID (khali = skip): ")
     if _clan.isdigit():
         CLAN_ID, AUTO_JOIN_CLAN = _clan, True
@@ -4337,11 +4913,11 @@ async def main():
     print_info("Mode: BATTLE ROYALE ONLY")
     print_info(f"GLORY counter resumed: {GLORY_COUNT}")
 
-    #  accounts ensure - kam hain to JXE guest banao
+    #  accounts ensure - kam hain to guest banao
     _accs = load_accounts()
     if len(_accs) < TEAM_BOTS:
         _need = TEAM_BOTS - len(_accs)
-        _pfx = await _ask("Bot naam prefix (khali = JXE_): ")
+        _pfx = await _ask("Bot naam prefix (khali = ZX_): ")
         if _pfx:
             GEN_NAME_PREFIX = _pfx if _pfx.endswith("_") else _pfx + "_"
         print_info(f"[GEN] accounts {len(_accs)}/{TEAM_BOTS} - {_need} naye {GEN_NAME_PREFIX}xxxx accounts ban rahe...")
@@ -4350,7 +4926,9 @@ async def main():
             print_success(f"[GEN] {_gen}/{_need} accounts save hue")
         except Exception as _ge:
             print_warning(f"[GEN] fail: {_ge}")
-    _accs = load_accounts()[:TEAM_BOTS]
+    _accs = load_accounts()
+    if USER_GAME_UID:
+        _accs = _accs[:TEAM_BOTS]
 
 
 
@@ -4374,13 +4952,17 @@ async def main():
 
     if not _accs:
         print_warning(f"No accounts in {ACCOUNTS_FILE}.")
-    for acc in _accs:
+    else:
+        _team_cnt = max(1, (len(_accs) + TEAM_BOTS - 1) // TEAM_BOTS)
+        print_success(f"[BOOT] Found {len(_accs)} account(s) -> Launching {_team_cnt} isolated team(s) ({TEAM_BOTS} per team)")
+    for idx, acc in enumerate(_accs):
+        _gid = f"squad_{(idx // TEAM_BOTS) + 1}"
         if acc.get("token"):
             t = asyncio.create_task(account_loop_token(acc["token"]))
             bot_state.account_workers[acc["token"][:10]] = t
         elif acc.get("uid") and acc.get("password"):
             u = str(acc["uid"])
-            t = asyncio.create_task(account_loop_guest(u, acc["password"]))
+            t = asyncio.create_task(account_loop_guest(u, acc["password"], group_id=_gid))
             bot_state.account_workers[u] = t
 
     try:
