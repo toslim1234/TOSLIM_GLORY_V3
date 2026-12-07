@@ -136,8 +136,7 @@ button,input,a{font:inherit}button{cursor:pointer}
 .toast.error{border-color:rgba(248,113,113,.45);color:#fca5a5}.toast.success{border-color:rgba(52,211,153,.45);color:var(--green)}
 
 @media(max-width:940px){.guild-analytics,.content{grid-template-columns:1fr}.grid{grid-template-columns:repeat(2,1fr)}}
-@media(max-width:768px){body{background-attachment:scroll}.stat::after,.live-pill i{animation:none}.overlay{backdrop-filter:none}}
-@media(max-width:540px){.wrap{padding:14px 12px 44px}.gi-nums{grid-template-columns:repeat(2,1fr)}.chart-kpis{grid-template-columns:1fr}.cbar-row{grid-template-columns:72px 1fr 68px}.log{grid-template-columns:50px 1fr;font-size:10.5px}}
+@media(max-width:540px){.wrap{padding:14px 12px 44px}.gi-nums{grid-template-columns:repeat(2,1fr)}.chart-kpis{grid-template-columns:1fr}.cbar-row{grid-template-columns:72px 1fr 68px}}
 </style>
 </head>
 <body>
@@ -205,14 +204,7 @@ button,input,a{font:inherit}button{cursor:pointer}
     <section class="panel">
       <div class="panel-head">
         <h2><i class="fa-solid fa-terminal"></i>Live Activity Log</h2>
-        <div class="filters">
-          <button class="ftab active" data-lfilter="all">All</button>
-          <button class="ftab" data-lfilter="success">OK</button>
-          <button class="ftab" data-lfilter="warning">Warn</button>
-          <button class="ftab" data-lfilter="error">Err</button>
-          <input class="search" id="log-search" style="width:140px" placeholder="Filter logs">
-          <button class="btn small" id="clear-logs">Clear</button>
-        </div>
+        <button class="btn small" id="clear-logs">Clear</button>
       </div>
       <div class="logs" id="logs"><div class="empty">Loading activity…</div></div>
     </section>
@@ -228,17 +220,6 @@ button,input,a{font:inherit}button{cursor:pointer}
   </form>
 </div>
 
-<div class="overlay" id="confirm-overlay">
-  <div class="dialog" style="backdrop-filter:blur(26px)">
-    <h3><i class="fa-solid fa-trash-can" style="color:#f87171"></i>Remove Account</h3>
-    <div id="confirm-msg" style="font-size:12.5px;color:#b8bdb2;line-height:1.5;margin-bottom:4px"></div>
-    <div class="dialog-actions">
-      <button class="btn" type="button" id="confirm-no">Cancel</button>
-      <button class="btn danger" type="button" id="confirm-yes" style="background:rgba(239,68,68,.22);border-color:rgba(239,68,68,.45);color:#fecaca">Remove</button>
-    </div>
-  </div>
-</div>
-
 <div class="toasts" id="toasts" aria-live="polite"></div>
 
 <script>
@@ -248,10 +229,7 @@ let allTeams = [];
 let clanMap = {};
 let allPaused = false;
 let activeFilter = "all";
-let activeLogFilter = "all";
-let lastLogsRaw = [];
 let clientHistoryFallback = [];
-let _indexLoading = false;
 
 function esc(v){return String(v??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;","'":"&#39;"}[c]));}
 function toast(msg,type="success"){const n=document.createElement("div");n.className="toast "+type;n.textContent=msg;$("toasts").appendChild(n);setTimeout(()=>n.remove(),3200);}
@@ -321,7 +299,7 @@ function renderGuildIndexer(){
     const weeklyG = Number(cInfo.weekly_glory || 0);
     const initW = Number(cInfo.initial_weekly_glory || 0);
     const gainW = Number(cInfo.weekly_gained || Math.max(0, weeklyG - initW));
-    const grpGlory = teams.reduce((s,t)=>s+Number(t.group_glory||0), 0);
+    const grpGlory = teams.reduce((s,t)=>s+Number(t.group_glory||t.total_gained_exp||0), 0);
     const grpMatches = teams.reduce((s,t)=>s+Number(t.matches_played||0), 0);
     const grpActive = teams.reduce((s,t)=>s+Number(t.active_matches||0), 0);
     const aliveBots = teams.reduce((s,t)=>s+Number(t.alive_bots||0), 0);
@@ -339,13 +317,13 @@ function renderGuildIndexer(){
           <div style="min-width:0">
             <div class="gi-name">${esc(name)}</div>
             <div class="gi-id">Guild ID: ${esc(cid)}</div>
-            <div class="gi-meta">${esc(region)} · ${teams.length} Squad${teams.length===1?"":"s"} · Captain ${esc(captain)}</div>
+            <div class="gi-meta">${esc(region)} · ${teams.length} Group${teams.length===1?"":"s"} · Captain ${esc(captain)}</div>
           </div>
         </div>
         <div class="gi-right">
           <div class="gi-glory-lbl">Weekly Glory</div>
-          <div class="gi-glory-val">${weeklyG.toLocaleString()}</div>
-          <div class="gi-glory-sub">+${gainW.toLocaleString()} wk · Bots: ${grpGlory.toLocaleString()} G</div>
+          <div class="gi-glory-val">${(weeklyG || grpGlory).toLocaleString()}</div>
+          <div class="gi-glory-sub">+${(gainW > 0 ? gainW : grpGlory).toLocaleString()} this week</div>
         </div>
       </div>
       <div class="gi-nums">
@@ -372,8 +350,8 @@ function renderWeeklyChart(cInfo, fallbackGain, totalMatchesAll){
   const initW = Number(cInfo.initial_weekly_glory || 0);
   const curW = Number(cInfo.weekly_glory || 0);
   const gainW = Number(cInfo.weekly_gained || Math.max(0, curW - initW));
-  const shownNow = curW;
-  const shownGain = gainW;
+  const shownNow = curW > 0 ? curW : fallbackGain;
+  const shownGain = gainW > 0 ? gainW : fallbackGain;
   const hist = Array.isArray(cInfo.history) ? cInfo.history : [];
 
   const maxB = Math.max(initW, shownNow, shownGain, 1);
@@ -464,10 +442,10 @@ function accountCard(a){
     </div>
     <div class="acc-stats">
       <span>Level <b>${lv}</b></span>
-      <span>Guild Glory <b>${Number(a.clan_glory || 0).toLocaleString()}</b></span>
       <span>EXP <b>${exp.toLocaleString()}</b></span>
+      <span>Gained <b>+${Number(a.gained_exp || 0).toLocaleString()}</b></span>
       <span>Matches <b>${mp}${am > 0 ? ` (${am} live)` : ""}</b></span>
-      <span>Squad <b>${esc(a.group_id || "—")}</b></span>
+      <span>Likes <b>${Number(a.likes || 0)}</b></span>
     </div>
     <div class="bar" title="Activity / EXP progress"><span style="width:${pct}%"></span></div>
     <div class="acc-actions">
@@ -496,22 +474,13 @@ function renderAccounts(){
 }
 
 function renderLogs(logs){
-  if(logs !== undefined) lastLogsRaw = logs || [];
-  const lq = ($("log-search")?.value || "").trim().toLowerCase();
-  const rows = lastLogsRaw.slice(-150).reverse().filter(x => {
-    const lv = String(x.type || x.level || "info").toLowerCase();
-    if(activeLogFilter !== "all" && lv !== activeLogFilter) return false;
-    if(lq && !String(x.message || "").toLowerCase().includes(lq)) return false;
-    return true;
-  });
+  const rows = (logs || []).slice(-120).reverse();
   patchHtml($("logs"), rows.length
     ? rows.map(x => `<div class="log ${esc(x.type || x.level || "info")}"><time>${esc(x.time || "")}</time><span>${esc(x.message || "")}</span></div>`).join("")
-    : `<div class="empty">${lastLogsRaw.length ? "No logs match filter." : "No activity yet."}</div>`);
+    : `<div class="empty">No activity yet.</div>`);
 }
 
 async function load(){
-  if(_indexLoading) return;
-  _indexLoading = true;
   try{
     const [d, td] = await Promise.all([request("/api/stats"), request("/api/teams")]);
     window.maxConcurrent = (d && d.max_concurrent_matches !== undefined) ? Number(d.max_concurrent_matches) : 0;
@@ -527,10 +496,10 @@ async function load(){
     $("s-started-hint").textContent = `Started: ${Number(d.total_matches_started || 0).toLocaleString()} (${Number(d.matches_per_hour || 0)}/h)`;
     $("s-active").textContent = Number(d.total_active_matches || 0).toLocaleString();
 
-    const realBotsGlory = Number(d.real_bots_glory || 0);
-    const realWkGain = Number(d.real_weekly_gained || 0);
-    $("s-exp").textContent = `${realBotsGlory.toLocaleString()} G`;
-    $("s-rate").textContent = `+${realWkGain.toLocaleString()} wk · ${Number(d.exp_per_hour || 0).toLocaleString()} EXP/h · up ${Math.floor((d.uptime || 0)/3600)}h`;
+    const firstClan = Object.values(clanMap)[0] || {};
+    const wkGain = Number(firstClan.weekly_gained || 0);
+    $("s-exp").textContent = `${Number(d.total_glory || 0).toLocaleString()} G`;
+    $("s-rate").textContent = `${Number(d.exp_per_hour || 0).toLocaleString()} EXP/h · +${wkGain.toLocaleString()} wk · up ${Math.floor((d.uptime || 0)/3600)}h`;
 
     allPaused = allAccounts.length > 0 && allAccounts.every(a => a.is_paused || String(a.status || "").toUpperCase() === "PAUSED");
     $("pause-all").innerHTML = allPaused ? '<i class="fa-solid fa-play"></i>Resume all' : '<i class="fa-solid fa-pause"></i>Pause all';
@@ -543,26 +512,12 @@ async function load(){
     if(!allAccounts.length){
       $("accounts").innerHTML = `<div class="empty">Could not load dashboard data. ${esc(e.message)} <button class="btn small" onclick="load()">Try again</button></div>`;
     }
-  } finally {
-    _indexLoading = false;
   }
-}
-
-function idxConfirm(msg){
-  const ov = $("confirm-overlay");
-  $("confirm-msg").textContent = msg;
-  ov.classList.add("open");
-  return new Promise(res => {
-    const done = v => { ov.classList.remove("open"); res(v); };
-    $("confirm-yes").onclick = () => done(true);
-    $("confirm-no").onclick = () => done(false);
-    ov.onclick = e => { if(e.target === ov) done(false); };
-  });
 }
 
 async function act(action,uid,auth=""){
   try{
-    if(action === "delete" && !(await idxConfirm(`Remove account ${uid} and stop its worker?`))) return;
+    if(action === "delete" && !confirm(`Remove account ${uid}?`)) return;
     const path = {pause:"/api/account/pause", refresh:"/api/account/refresh", delete:"/api/account/delete"}[action];
     const payload = action === "delete" ? {uid, auth_uid: auth} : {uid};
     await request(path, {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(payload)});
@@ -573,15 +528,8 @@ async function act(action,uid,auth=""){
 
 document.addEventListener("click", e => {
   const f = e.target.closest(".ftab");
-  if(f && f.dataset.lfilter !== undefined){
-    f.parentElement.querySelectorAll(".ftab").forEach(x => x.classList.remove("active"));
-    f.classList.add("active");
-    activeLogFilter = f.dataset.lfilter || "all";
-    renderLogs();
-    return;
-  }
   if(f){
-    f.parentElement.querySelectorAll(".ftab").forEach(x => x.classList.remove("active"));
+    document.querySelectorAll(".ftab").forEach(x => x.classList.remove("active"));
     f.classList.add("active");
     activeFilter = f.dataset.filter || "all";
     renderAccounts();
@@ -592,7 +540,6 @@ document.addEventListener("click", e => {
 });
 
 $("search").addEventListener("input", renderAccounts);
-$("log-search").addEventListener("input", () => renderLogs());
 $("refresh").onclick = async () => {
   $("refresh-label").textContent = "Syncing…";
   await load();
@@ -615,8 +562,7 @@ $("account-form").onsubmit = async e => {
 };
 
 load();
-setInterval(()=>{ if(document.visibilityState === "visible") load(); }, 2500);
-document.addEventListener("visibilitychange", ()=>{ if(document.visibilityState === "visible") load(); });
+setInterval(load, 2000);
 </script>
 </body>
 </html>
